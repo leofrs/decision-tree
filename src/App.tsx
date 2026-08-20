@@ -13,6 +13,7 @@ import {
   Controls,
   MiniMap,
   Panel,
+  Position,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
@@ -37,6 +38,7 @@ import {
   GitBranch,
   LoaderCircle,
   Maximize2,
+  Moon,
   Minimize2,
   PanelLeft,
   PanelRight,
@@ -47,6 +49,7 @@ import {
   Save,
   Search,
   Sparkles,
+  Sun,
   X,
 } from "lucide-react";
 import { FlowNodeCard } from "./components/FlowNodeCard";
@@ -55,6 +58,7 @@ import {
   createFlowProject,
   flowRouteOptions,
   flowRoutes,
+  labelToPlainText,
   parseFlowchart,
   type FlowCategory,
   type FlowDirection,
@@ -271,12 +275,31 @@ function layoutGraph(
   edges.forEach((edge) => graph.setEdge(edge.source, edge.target));
   dagre.layout(graph);
 
+  const targetPosition =
+    direction === "LR"
+      ? Position.Left
+      : direction === "RL"
+        ? Position.Right
+        : direction === "BT"
+          ? Position.Bottom
+          : Position.Top;
+  const sourcePosition =
+    direction === "LR"
+      ? Position.Right
+      : direction === "RL"
+        ? Position.Left
+        : direction === "BT"
+          ? Position.Top
+          : Position.Bottom;
+
   return nodes.map((node) => {
     const point = graph.node(node.id);
     const { width, height } = getNodeDimensions(node);
     return {
       ...node,
       position: { x: point.x - width / 2, y: point.y - height / 2 },
+      sourcePosition,
+      targetPosition,
     };
   });
 }
@@ -528,6 +551,43 @@ function getDesktopApi() {
 const STARTUP_LOADING_DURATION_MS = 2000;
 
 type AppScreen = "loading" | "dashboard" | "workspace";
+type Theme = "dark" | "light";
+
+const THEME_STORAGE_KEY = "decision-tree-theme";
+
+function getInitialTheme(): Theme {
+  try {
+    return window.localStorage.getItem(THEME_STORAGE_KEY) === "light"
+      ? "light"
+      : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+type ThemeToggleProps = {
+  theme: Theme;
+  onToggle: () => void;
+};
+
+function ThemeToggle({ theme, onToggle }: ThemeToggleProps) {
+  const isDark = theme === "dark";
+  const targetLabel = isDark ? "Ativar modo claro" : "Ativar modo escuro";
+
+  return (
+    <button
+      className="theme-toggle"
+      type="button"
+      onClick={onToggle}
+      aria-label={targetLabel}
+      aria-pressed={!isDark}
+      title={targetLabel}
+    >
+      {isDark ? <Sun size={15} /> : <Moon size={15} />}
+      <span>{isDark ? "Claro" : "Escuro"}</span>
+    </button>
+  );
+}
 
 type WorkspaceLaunch = {
   workspace: WorkspaceState;
@@ -834,9 +894,10 @@ function CloseRequestModal({
 
 type FlowCanvasProps = {
   launch: WorkspaceLaunch;
+  theme: Theme;
 };
 
-function FlowCanvas({ launch }: FlowCanvasProps) {
+function FlowCanvas({ launch, theme }: FlowCanvasProps) {
   const appShellRef = useRef<HTMLDivElement>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState>(
     () => launch.workspace,
@@ -1499,13 +1560,13 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
           opacity: dimmed ? 0.16 : 1,
           filter:
             (term && matches) || (hasHighlightMatches && highlighted)
-              ? "drop-shadow(0 0 10px rgba(255,255,255,.16))"
+              ? `drop-shadow(0 0 10px rgba(${theme === "dark" ? "255,255,255" : "15,23,42"},.16))`
               : undefined,
           transition: "opacity 180ms ease, filter 180ms ease",
         },
       };
     });
-  }, [hasHighlightMatches, highlightSets.nodeIds, nodes, search]);
+  }, [hasHighlightMatches, highlightSets.nodeIds, nodes, search, theme]);
   const styledEdges = useMemo(
     () =>
       edges.map((edge) => {
@@ -1515,6 +1576,12 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
           hasHighlightMatches && highlightMode
             ? highlightMeta[highlightMode].color
             : undefined;
+        const edgeStroke =
+          focusColor ??
+          (typeof edge.style?.stroke === "string"
+            ? edge.style.stroke
+            : undefined) ??
+          (edge.data?.telemetry ? "#8b5cf6" : "#64748b");
         return {
           ...edge,
           animated: Boolean(hasHighlightMatches && highlighted),
@@ -1526,12 +1593,7 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
                 : typeof edge.style?.opacity === "number"
                   ? edge.style.opacity
                   : 1,
-            stroke:
-              focusColor ??
-              (typeof edge.style?.stroke === "string"
-                ? edge.style.stroke
-                : undefined) ??
-              (edge.data?.telemetry ? "#8b5cf6" : "#64748b"),
+            stroke: edgeStroke,
             strokeWidth:
               hasHighlightMatches && highlighted
                 ? 2.8
@@ -1541,27 +1603,35 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
                     ? 1.6
                     : 1.8,
           },
-          label: edge.label ? (
-            <RichLabel
-              value={String(edge.label)}
-              className="flow-edge__label"
-            />
-          ) : (
-            edge.label
-          ),
+          // React Flow measures edge labels with SVG getBBox(). A React
+          // element tree inside <text> can remain hidden forever, so edge
+          // labels must be plain text while node labels stay rich.
+          label: edge.label ? labelToPlainText(String(edge.label)) : edge.label,
+          markerEnd:
+            edge.markerEnd && typeof edge.markerEnd === "object"
+              ? {
+                  ...edge.markerEnd,
+                  color: edgeStroke,
+                  width: 16,
+                  height: 16,
+                  strokeWidth: 1.4,
+                }
+              : edge.markerEnd,
           labelStyle: {
             ...edge.labelStyle,
-            fill: "#cbd5e1",
+            fontSize: 12,
+            fontWeight: 800,
+            fill: theme === "dark" ? "#cbd5e1" : "#334155",
             opacity: hasHighlightMatches && !highlighted ? 0.22 : 1,
           },
           labelBgStyle: {
-            fill: "#0f172a",
+            fill: theme === "dark" ? "#0f172a" : "#ffffff",
             fillOpacity: 0.95,
-            stroke: "#334155",
+            stroke: theme === "dark" ? "#334155" : "#cbd5e1",
           },
         };
       }),
-    [edges, hasHighlightMatches, highlightMode, highlightSets.edgeIds],
+    [edges, hasHighlightMatches, highlightMode, highlightSets.edgeIds, theme],
   );
 
   const toggleHighlight = (mode: HighlightMode) => {
@@ -1863,7 +1933,7 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
             fitViewOptions={{ padding: 0.13 }}
             minZoom={0.12}
             maxZoom={2.2}
-            colorMode="dark"
+            colorMode={theme}
             nodesConnectable={false}
             edgesReconnectable={false}
             deleteKeyCode={null}
@@ -1872,7 +1942,7 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
               variant={BackgroundVariant.Dots}
               gap={22}
               size={1.2}
-              color="#334155"
+              color={theme === "dark" ? "#334155" : "#cbd5e1"}
             />
             {activeGraph.nodes.length > 0 && (
               <Controls showInteractive position="bottom-left" />
@@ -1887,9 +1957,13 @@ function FlowCanvas({ launch }: FlowCanvasProps) {
                     (node.data?.category as FlowCategory) ?? "primary"
                   ].color
                 }
-                nodeStrokeColor="#0f172a"
+                nodeStrokeColor={theme === "dark" ? "#0f172a" : "#ffffff"}
                 nodeStrokeWidth={2}
-                maskColor="rgba(2, 6, 23, 0.72)"
+                maskColor={
+                  theme === "dark"
+                    ? "rgba(2, 6, 23, 0.72)"
+                    : "rgba(255, 255, 255, 0.72)"
+                }
               />
             )}
 
@@ -2249,6 +2323,17 @@ export default function App() {
   const [screen, setScreen] = useState<AppScreen>("loading");
   const [workspaceLaunch, setWorkspaceLaunch] =
     useState<WorkspaceLaunch | null>(null);
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // A restricted storage context should not prevent the theme from working.
+    }
+  }, [theme]);
 
   useEffect(() => {
     const timeoutId = window.setTimeout(
@@ -2288,20 +2373,28 @@ export default function App() {
     setScreen("workspace");
   }, []);
 
-  if (screen === "loading") return <StartupLoading />;
-
-  if (screen === "dashboard" || !workspaceLaunch) {
-    return (
-      <Dashboard
-        onStartNewWorkspace={startNewWorkspace}
-        onUseExistingWorkspace={useExistingWorkspace}
-      />
-    );
-  }
-
   return (
-    <ReactFlowProvider>
-      <FlowCanvas launch={workspaceLaunch} />
-    </ReactFlowProvider>
+    <div className="app-theme" data-theme={theme}>
+      {screen === "loading" ? (
+        <StartupLoading />
+      ) : screen === "dashboard" || !workspaceLaunch ? (
+        <Dashboard
+          onStartNewWorkspace={startNewWorkspace}
+          onUseExistingWorkspace={useExistingWorkspace}
+        />
+      ) : (
+        <ReactFlowProvider>
+          <FlowCanvas launch={workspaceLaunch} theme={theme} />
+        </ReactFlowProvider>
+      )}
+      <ThemeToggle
+        theme={theme}
+        onToggle={() =>
+          setTheme((currentTheme) =>
+            currentTheme === "dark" ? "light" : "dark",
+          )
+        }
+      />
+    </div>
   );
 }

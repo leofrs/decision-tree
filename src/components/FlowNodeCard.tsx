@@ -12,7 +12,12 @@ const categoryLabel = {
   generic: 'NÓ MERMAID',
 };
 
-export function FlowNodeCard({ data, selected }: NodeProps<FlowNode>) {
+export function FlowNodeCard({
+  data,
+  selected,
+  sourcePosition = Position.Bottom,
+  targetPosition = Position.Top,
+}: NodeProps<FlowNode>) {
   const isDecision = data.shape === 'diamond';
   const isStartEnd = data.category === 'startEnd';
   const customStyle = data.style ?? {};
@@ -38,7 +43,7 @@ export function FlowNodeCard({ data, selected }: NodeProps<FlowNode>) {
         fontWeight: typeof customStyle.fontWeight === 'number' ? customStyle.fontWeight : undefined,
       }}
     >
-      <Handle type="target" position={Position.Top} className="flow-handle" />
+      <Handle type="target" position={targetPosition} className="flow-handle" />
 
       {isDecision ? (
         <div className="flow-node__diamond-content">
@@ -60,7 +65,7 @@ export function FlowNodeCard({ data, selected }: NodeProps<FlowNode>) {
         </div>
       )}
 
-      <Handle type="source" position={Position.Bottom} className="flow-handle" />
+      <Handle type="source" position={sourcePosition} className="flow-handle" />
     </div>
   );
 }
