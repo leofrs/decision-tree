@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
 } from "react";
 import dagre from "@dagrejs/dagre";
 import {
@@ -26,15 +27,18 @@ import {
   ArrowDown,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
   Eye,
   EyeOff,
+  FileCode2,
   FilePlus2,
   Focus,
   Folder,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   LoaderCircle,
   Maximize2,
@@ -50,12 +54,12 @@ import {
   Search,
   Sparkles,
   Sun,
+  Trash2,
   X,
 } from "lucide-react";
 import { FlowNodeCard } from "./components/FlowNodeCard";
 import { RichLabel } from "./components/RichLabel";
 import {
-  createFlowProject,
   flowRouteOptions,
   flowRoutes,
   labelToPlainText,
@@ -69,9 +73,11 @@ import {
   type FlowRouteId,
 } from "./data/flow";
 import {
-  emptyWorkspace,
-  parseWorkspaceJson,
-  serializeWorkspaceJson,
+  createWorkspaceFile,
+  createWorkspaceFolder,
+  flattenWorkspaceFiles,
+  type WorkspaceFile,
+  type WorkspaceFolder,
   type WorkspaceState,
 } from "./data/projects";
 
@@ -305,137 +311,468 @@ function layoutGraph(
 }
 
 type ProjectSidebarProps = {
-  projects: FlowProject[];
-  activeProjectId: string | null;
-  counts: Map<string, { nodes: number; edges: number }>;
+  workspaceName: string;
+  files: WorkspaceFile[];
+  folders: WorkspaceFolder[];
+  activeFileId: string | null;
   isCollapsed: boolean;
-  onSelectProject: (projectId: string) => void;
-  onCreateProject: (name: string) => boolean;
+  onSelectFile: (fileId: string) => void;
+  onCreateFolder: (parentFolderId: string | null, name: string) => string | null;
+  onCreateFile: (parentFolderId: string | null, name: string) => boolean;
+  onDeleteFolder: (folderId: string) => boolean;
+  onDeleteFile: (fileId: string) => boolean;
   onToggleCollapsed: () => void;
 };
 
+type WorkspaceFolderTreeProps = {
+  folder: WorkspaceFolder;
+  activeFileId: string | null;
+  targetFolderId: string | null;
+  expandedFolderIds: Set<string>;
+  onToggleFolder: (folderId: string) => void;
+  onSelectFile: (fileId: string) => void;
+  onStartAdding: (kind: "folder" | "file", parentFolderId: string | null) => void;
+  onDeleteFolder: (folderId: string) => boolean;
+  onDeleteFile: (fileId: string) => boolean;
+};
+
+function WorkspaceFolderTree({
+  folder,
+  activeFileId,
+  targetFolderId,
+  expandedFolderIds,
+  onToggleFolder,
+  onSelectFile,
+  onStartAdding,
+  onDeleteFolder,
+  onDeleteFile,
+}: WorkspaceFolderTreeProps) {
+  const isExpanded = expandedFolderIds.has(folder.id);
+  const isTarget = folder.id === targetFolderId;
+  const hasChildren = folder.folders.length > 0 || folder.files.length > 0;
+
+  return (
+    <div className="tree-folder" role="treeitem" aria-expanded={isExpanded}>
+      <div className={`tree-item tree-item--folder ${isTarget ? "is-target" : ""}`}>
+        <button
+          className="tree-item__toggle"
+          type="button"
+          onClick={() => onToggleFolder(folder.id)}
+          aria-label={isExpanded ? `Recolher ${folder.name}` : `Expandir ${folder.name}`}
+          aria-expanded={isExpanded}
+        >
+          {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </button>
+        <button
+          className="tree-item__main"
+          type="button"
+          onClick={() => onToggleFolder(folder.id)}
+          title={folder.relativePath}
+        >
+          <span className="tree-item__icon">
+            {isExpanded ? <FolderOpen size={16} /> : <Folder size={16} />}
+          </span>
+          <span className="tree-item__body">
+            <strong>{folder.name}</strong>
+            <small>{folder.folders.length} pastas · {folder.files.length} arquivos</small>
+          </span>
+        </button>
+        <button
+          className="tree-item__action"
+          type="button"
+          onClick={() => onStartAdding("folder", folder.id)}
+          aria-label={`Nova subpasta em ${folder.name}`}
+          title={`Nova subpasta em ${folder.name}`}
+        >
+          <FolderPlus size={14} />
+        </button>
+        <button
+          className="tree-item__action"
+          type="button"
+          onClick={() => onStartAdding("file", folder.id)}
+          aria-label={`Novo arquivo em ${folder.name}`}
+          title={`Novo arquivo em ${folder.name}`}
+        >
+          <FilePlus2 size={14} />
+        </button>
+        <button
+          className="tree-item__action tree-item__action--delete"
+          type="button"
+          onClick={() => {
+            const detail = hasChildren
+              ? "A pasta e todo o conteúdo dela serão removidos do workspace quando você salvar."
+              : "A pasta será removida do workspace quando você salvar.";
+            if (window.confirm(`Excluir a pasta "${folder.name}"?\n\n${detail}`)) {
+              onDeleteFolder(folder.id);
+            }
+          }}
+          aria-label={`Excluir pasta ${folder.name}`}
+          title={`Excluir pasta ${folder.name}`}
+        >
+          <Trash2 size={14} />
+        </button>
+      </div>
+
+      {isExpanded && (
+        <div className="tree-children tree-children--files" role="group">
+          {folder.folders.map((childFolder) => (
+            <WorkspaceFolderTree
+              key={childFolder.id}
+              folder={childFolder}
+              activeFileId={activeFileId}
+              targetFolderId={targetFolderId}
+              expandedFolderIds={expandedFolderIds}
+              onToggleFolder={onToggleFolder}
+              onSelectFile={onSelectFile}
+              onStartAdding={onStartAdding}
+              onDeleteFolder={onDeleteFolder}
+              onDeleteFile={onDeleteFile}
+            />
+          ))}
+          {folder.files.map((file) => (
+            <WorkspaceFileTreeItem
+              key={file.id}
+              file={file}
+              activeFileId={activeFileId}
+              onSelectFile={onSelectFile}
+              onDeleteFile={onDeleteFile}
+            />
+          ))}
+          {!hasChildren && (
+            <div className="tree-empty tree-empty--folder">
+              <span>Pasta vazia</span>
+              <button type="button" onClick={() => onStartAdding("file", folder.id)}>
+                Adicionar arquivo
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type WorkspaceFileTreeItemProps = {
+  file: WorkspaceFile;
+  activeFileId: string | null;
+  onSelectFile: (fileId: string) => void;
+  onDeleteFile: (fileId: string) => boolean;
+};
+
+function WorkspaceFileTreeItem({
+  file,
+  activeFileId,
+  onSelectFile,
+  onDeleteFile,
+}: WorkspaceFileTreeItemProps) {
+  return (
+    <div
+      className={`tree-item tree-item--file ${file.id === activeFileId ? "is-active" : ""}`}
+      aria-current={file.id === activeFileId ? "page" : undefined}
+      role="treeitem"
+    >
+      <button
+        className="tree-item__main"
+        type="button"
+        onClick={() => onSelectFile(file.id)}
+        title={file.relativePath}
+      >
+        <span className="tree-item__icon">
+          <FileCode2 size={15} />
+        </span>
+        <span className="tree-item__body">
+          <strong>{file.name}</strong>
+          <small>{file.editable === false ? "Arquivo não editável" : "Arquivo Mermaid"}</small>
+        </span>
+      </button>
+      <button
+        className="tree-item__action tree-item__action--delete"
+        type="button"
+        onClick={() => {
+          if (
+            window.confirm(
+              `Excluir o arquivo "${file.name}"?\n\nO arquivo será removido do workspace quando você salvar.`,
+            )
+          ) {
+            onDeleteFile(file.id);
+          }
+        }}
+        aria-label={`Excluir arquivo ${file.name}`}
+        title={`Excluir arquivo ${file.name}`}
+      >
+        <Trash2 size={14} />
+      </button>
+    </div>
+  );
+}
+
+function collectFolderIds(folders: WorkspaceFolder[], target = new Set<string>()) {
+  folders.forEach((folder) => {
+    target.add(folder.id);
+    collectFolderIds(folder.folders, target);
+  });
+  return target;
+}
+
+function findWorkspaceFolder(
+  folders: WorkspaceFolder[],
+  folderId: string | null,
+): WorkspaceFolder | null {
+  if (!folderId) return null;
+  for (const folder of folders) {
+    if (folder.id === folderId) return folder;
+    const nested = findWorkspaceFolder(folder.folders, folderId);
+    if (nested) return nested;
+  }
+  return null;
+}
+
+function isWorkspacePathWithin(parentPath: string, candidatePath: string) {
+  const parent = parentPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const candidate = candidatePath.replace(/\\/g, "/").replace(/\/+$/, "");
+  return candidate === parent || candidate.startsWith(`${parent}/`);
+}
+
+function countWorkspaceFolders(folders: WorkspaceFolder[]): number {
+  return folders.reduce(
+    (total, folder) => total + 1 + countWorkspaceFolders(folder.folders),
+    0,
+  );
+}
+
 function ProjectSidebar({
-  projects,
-  activeProjectId,
-  counts,
+  workspaceName,
+  files,
+  folders,
+  activeFileId,
   isCollapsed,
-  onSelectProject,
-  onCreateProject,
+  onSelectFile,
+  onCreateFolder,
+  onCreateFile,
+  onDeleteFolder,
+  onDeleteFile,
   onToggleCollapsed,
 }: ProjectSidebarProps) {
-  const [isAdding, setIsAdding] = useState(false);
-  const [projectName, setProjectName] = useState("");
+  const [isAdding, setIsAdding] = useState<"folder" | "file" | null>(null);
+  const [itemName, setItemName] = useState("");
   const [error, setError] = useState("");
+  const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(
+    () => collectFolderIds(folders),
+  );
+  const [targetFolderId, setTargetFolderId] = useState<string | null>(null);
 
-  const submitProject = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = projectName.trim();
-    if (!name) {
-      setError("Informe um nome para o projeto.");
-      return;
-    }
-    if (name.length > 160) {
-      setError("O nome do projeto deve ter no máximo 160 caracteres.");
-      return;
-    }
-    if (!onCreateProject(name)) return;
-    setProjectName("");
+  const fileCount = flattenWorkspaceFiles({
+    version: 3,
+    files,
+    folders,
+    activeFileId,
+  }).length;
+  const folderCount = countWorkspaceFolders(folders);
+  const targetFolder = findWorkspaceFolder(folders, targetFolderId);
+
+  const selectWorkspaceRoot = () => {
+    setTargetFolderId(null);
+    setIsAdding(null);
     setError("");
-    setIsAdding(false);
+  };
+
+  const startAdding = (kind: "folder" | "file", parentFolderId: string | null) => {
+    setTargetFolderId(parentFolderId);
+    if (parentFolderId) {
+      setExpandedFolderIds((current) => new Set(current).add(parentFolderId));
+    }
+    setIsAdding(kind);
+    setItemName("");
+    setError("");
+  };
+
+  const submitItem = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const name = itemName.trim();
+    if (!name) {
+      setError(`Informe um nome para ${isAdding === "folder" ? "a pasta" : "o arquivo"}.`);
+      return;
+    }
+    if (name.length > 160 || /[\\/]/.test(name) || name === "." || name === "..") {
+      setError("Use um nome simples, sem barras, com no máximo 160 caracteres.");
+      return;
+    }
+    if (isAdding === "folder") {
+      const folderId = onCreateFolder(targetFolderId, name);
+      if (!folderId) return;
+    }
+    if (isAdding === "file" && !onCreateFile(targetFolderId, name)) return;
+    setItemName("");
+    setError("");
+    setIsAdding(null);
+  };
+
+  const toggleFolder = (folderId: string) => {
+    setTargetFolderId(folderId);
+    setExpandedFolderIds((current) => {
+      const next = new Set(current);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const deleteFolder = (folderId: string) => {
+    const folder = findWorkspaceFolder(folders, folderId);
+    if (!folder || !onDeleteFolder(folderId)) return false;
+
+    if (
+      targetFolder &&
+      isWorkspacePathWithin(folder.relativePath, targetFolder.relativePath)
+    ) {
+      selectWorkspaceRoot();
+    }
+    setExpandedFolderIds((current) => {
+      const next = new Set(current);
+      collectFolderIds([folder]).forEach((id) => next.delete(id));
+      return next;
+    });
+    return true;
+  };
+
+  const deleteFile = (fileId: string) => onDeleteFile(fileId);
+
+  const selectRootFromEmptyArea = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (target.closest("button, .tree-folder, .tree-item")) return;
+    selectWorkspaceRoot();
   };
 
   return (
     <aside className={`projects-sidebar ${isCollapsed ? "is-collapsed" : ""}`}>
       <div className="projects-sidebar__header">
         <div className="projects-sidebar__brand">
-          <span className="projects-sidebar__eyebrow">WORKSPACE</span>
-          <h2>Projetos</h2>
+          <h2 title={workspaceName}>{workspaceName}</h2>
         </div>
         <div className="projects-sidebar__header-actions">
           <button
             className="icon-button sidebar-add-button"
             type="button"
-            onClick={() => setIsAdding(true)}
-            aria-label="Adicionar projeto"
-            title="Adicionar projeto"
+            onClick={() => startAdding("folder", targetFolderId)}
+            aria-label="Nova pasta"
+            title={targetFolder ? `Nova subpasta em ${targetFolder.name}` : "Nova pasta na raiz"}
           >
-            <Plus size={17} />
+            <FolderPlus size={17} />
+          </button>
+          <button
+            className="icon-button sidebar-file-button"
+            type="button"
+            onClick={() => startAdding("file", targetFolderId)}
+            aria-label="Novo arquivo"
+            title={targetFolder ? `Novo arquivo em ${targetFolder.name}` : "Novo arquivo na raiz"}
+          >
+            <FilePlus2 size={17} />
           </button>
           <button
             className="icon-button sidebar-toggle-button"
             type="button"
             onClick={onToggleCollapsed}
-            aria-label={isCollapsed ? "Expandir projetos" : "Recolher projetos"}
+            aria-label={isCollapsed ? "Expandir Explorer" : "Recolher Explorer"}
             aria-expanded={!isCollapsed}
           >
-            {isCollapsed ? (
-              <ChevronRight size={17} />
-            ) : (
-              <ChevronLeft size={17} />
-            )}
+            {isCollapsed ? <ChevronRight size={17} /> : <ChevronLeft size={17} />}
           </button>
         </div>
       </div>
 
       <p className="projects-sidebar__description">
-        Crie um projeto e informe seu próprio flowchart Mermaid.
+        Selecione uma pasta na árvore para definir onde novos itens serão criados.
       </p>
 
-      <div className="projects-list" role="list">
-        {projects.map((project) => {
-          const projectCounts = counts.get(project.id) ?? {
-            nodes: 0,
-            edges: 0,
-          };
-          return (
-            <button
-              className={`project-item ${project.id === activeProjectId ? "is-active" : ""}`}
-              key={project.id}
-              type="button"
-              onClick={() => onSelectProject(project.id)}
-              title={project.name}
-              aria-current={project.id === activeProjectId ? "page" : undefined}
-            >
-              <span className="project-item__icon">
-                <Folder size={17} />
-              </span>
-              <span className="project-item__body">
-                <strong>{project.name}</strong>
-                <small>
-                  {projectCounts.nodes} nós · {projectCounts.edges} conexões
-                </small>
-              </span>
-              <ChevronRight size={15} className="project-item__chevron" />
-            </button>
-          );
-        })}
+      <button
+        className={`workspace-location ${targetFolderId === null ? "is-active" : ""}`}
+        type="button"
+        onClick={selectWorkspaceRoot}
+        aria-pressed={targetFolderId === null}
+        title="Selecionar a raiz do workspace para criar itens"
+      >
+        <span className="workspace-location__icon" aria-hidden="true">
+          <FolderOpen size={15} />
+        </span>
+        <span className="workspace-location__body">
+          <small>CRIAR EM</small>
+          <strong>{targetFolder?.relativePath ?? "Raiz do workspace"}</strong>
+        </span>
+        <CheckCircle2 className="workspace-location__status" size={15} />
+      </button>
+
+      <div
+        className="workspace-tree"
+        role="tree"
+        aria-label="Arquivos do workspace"
+        onClick={selectRootFromEmptyArea}
+      >
+        <div className="tree-children tree-children--root" role="group">
+          {folders.map((folder) => (
+            <WorkspaceFolderTree
+              key={folder.id}
+              folder={folder}
+              activeFileId={activeFileId}
+              targetFolderId={targetFolderId}
+              expandedFolderIds={expandedFolderIds}
+              onToggleFolder={toggleFolder}
+              onSelectFile={onSelectFile}
+              onStartAdding={startAdding}
+              onDeleteFolder={deleteFolder}
+              onDeleteFile={deleteFile}
+            />
+          ))}
+          {files.map((file) => (
+            <WorkspaceFileTreeItem
+              key={file.id}
+              file={file}
+              activeFileId={activeFileId}
+              onSelectFile={onSelectFile}
+              onDeleteFile={deleteFile}
+            />
+          ))}
+          {!folders.length && !files.length && (
+            <div className="tree-empty">
+              <span>Esta pasta está vazia.</span>
+              <button type="button" onClick={() => startAdding("folder", null)}>
+                Criar primeira pasta
+              </button>
+              <button type="button" onClick={() => startAdding("file", null)}>
+                Criar arquivo na raiz
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       {isAdding && (
-        <form className="project-form" onSubmit={submitProject}>
-          <label htmlFor="project-name">Novo projeto</label>
+        <form className="project-form" onSubmit={submitItem}>
+          <label htmlFor="workspace-item-name">
+            {isAdding === "folder" ? "Nova pasta" : "Novo arquivo"} em{" "}
+            <strong>{targetFolder?.relativePath ?? "raiz do workspace"}</strong>
+          </label>
           <input
-            id="project-name"
-            value={projectName}
+            id="workspace-item-name"
+            value={itemName}
             onChange={(event) => {
-              setProjectName(event.target.value);
+              setItemName(event.target.value);
               if (error) setError("");
             }}
-            placeholder="Ex.: Atendimento"
+            placeholder={isAdding === "folder" ? "Ex.: Atendimento" : "Ex.: fluxo-de-aprovacao"}
             autoFocus
           />
           {error && <span className="project-form__error">{error}</span>}
           <div className="project-form__actions">
             <button className="toolbar-button is-active" type="submit">
-              <Plus size={14} /> Adicionar
+              <Plus size={14} /> Criar
             </button>
             <button
               className="toolbar-button"
               type="button"
               onClick={() => {
-                setProjectName("");
+                setItemName("");
                 setError("");
-                setIsAdding(false);
+                setIsAdding(null);
               }}
             >
               Cancelar
@@ -445,8 +782,10 @@ function ProjectSidebar({
       )}
 
       <div className="projects-sidebar__footer">
-        <span>{projects.length} projeto(s)</span>
-        <span>Arquivo local</span>
+        <span>{folderCount} pasta(s) · {fileCount} arquivo(s)</span>
+        <span className="projects-sidebar__footer-name" title={workspaceName}>
+          {workspaceName}
+        </span>
       </div>
     </aside>
   );
@@ -522,13 +861,9 @@ function MermaidEditor({ project, onCancel, onSave }: MermaidEditorProps) {
   );
 }
 
-function initializeWorkspace(): WorkspaceState {
-  return emptyWorkspace();
-}
-
 function fileNameFromPath(filePath: string | null) {
-  if (!filePath) return "Novo workspace";
-  return filePath.split(/[\\/]/).pop() ?? filePath;
+  if (!filePath) return "Workspace não selecionado";
+  return filePath.split(/[\\/]/).filter(Boolean).pop() ?? filePath;
 }
 
 type PendingWorkspaceAction = "new" | "open";
@@ -539,8 +874,8 @@ function getDesktopApi() {
   const desktop = window.desktop;
   if (
     !desktop ||
-    typeof desktop.openWorkspace !== "function" ||
-    typeof desktop.saveWorkspace !== "function" ||
+    typeof desktop.selectWorkspaceFolder !== "function" ||
+    typeof desktop.saveWorkspaceFolder !== "function" ||
     typeof desktop.exportMermaid !== "function"
   ) {
     return null;
@@ -591,8 +926,124 @@ function ThemeToggle({ theme, onToggle }: ThemeToggleProps) {
 
 type WorkspaceLaunch = {
   workspace: WorkspaceState;
-  filePath: string | null;
+  folderPath: string;
 };
+
+function updateWorkspaceFolderTree(
+  folders: WorkspaceFolder[],
+  folderId: string,
+  update: (folder: WorkspaceFolder) => WorkspaceFolder,
+): WorkspaceFolder[] {
+  return folders.map((folder) => {
+    if (folder.id === folderId) return update(folder);
+    return {
+      ...folder,
+      folders: updateWorkspaceFolderTree(folder.folders, folderId, update),
+    };
+  });
+}
+
+function updateWorkspaceFileTree(
+  folders: WorkspaceFolder[],
+  fileId: string,
+  update: (file: WorkspaceFile) => WorkspaceFile,
+): WorkspaceFolder[] {
+  return folders.map((folder) => ({
+    ...folder,
+    files: folder.files.map((file) =>
+      file.id === fileId ? update(file) : file,
+    ),
+    folders: updateWorkspaceFileTree(folder.folders, fileId, update),
+  }));
+}
+
+function removeWorkspaceFolderTree(
+  folders: WorkspaceFolder[],
+  folderId: string,
+): { folders: WorkspaceFolder[]; removedFolder: WorkspaceFolder | null } {
+  let removedFolder: WorkspaceFolder | null = null;
+  const nextFolders: WorkspaceFolder[] = [];
+
+  folders.forEach((folder) => {
+    if (folder.id === folderId) {
+      removedFolder = folder;
+      return;
+    }
+    const nested = removeWorkspaceFolderTree(folder.folders, folderId);
+    if (nested.removedFolder) removedFolder = nested.removedFolder;
+    nextFolders.push({ ...folder, folders: nested.folders });
+  });
+
+  return { folders: nextFolders, removedFolder };
+}
+
+function removeWorkspaceFileTree(
+  folders: WorkspaceFolder[],
+  fileId: string,
+): { folders: WorkspaceFolder[]; removedFile: WorkspaceFile | null } {
+  let removedFile: WorkspaceFile | null = null;
+  const nextFolders = folders.map((folder) => {
+    const file = folder.files.find((candidate) => candidate.id === fileId);
+    if (file) removedFile = file;
+    const nested = removeWorkspaceFileTree(folder.folders, fileId);
+    if (nested.removedFile) removedFile = nested.removedFile;
+    return {
+      ...folder,
+      files: folder.files.filter((candidate) => candidate.id !== fileId),
+      folders: nested.folders,
+    };
+  });
+
+  return { folders: nextFolders, removedFile };
+}
+
+function addDeletedWorkspacePath(
+  currentPaths: string[],
+  relativePath: string,
+) {
+  if (currentPaths.some((path) => isWorkspacePathWithin(path, relativePath))) {
+    return currentPaths;
+  }
+  return [
+    ...currentPaths.filter((path) => !isWorkspacePathWithin(relativePath, path)),
+    relativePath,
+  ];
+}
+
+function collectWorkspaceDirectories(folders: WorkspaceFolder[]): string[] {
+  return folders.flatMap((folder) => [
+    folder.relativePath,
+    ...collectWorkspaceDirectories(folder.folders),
+  ]);
+}
+
+function workspaceHasChild(
+  workspace: WorkspaceState,
+  parentFolderId: string | null,
+  name: string,
+) {
+  const parent = parentFolderId
+    ? findWorkspaceFolder(workspace.folders, parentFolderId)
+    : null;
+  const files = parent ? parent.files : workspace.files;
+  const folders = parent ? parent.folders : workspace.folders;
+  return (
+    files.some((file) => file.name.toLowerCase() === name.toLowerCase()) ||
+    folders.some((folder) => folder.name.toLowerCase() === name.toLowerCase())
+  );
+}
+
+function fileNameWithMermaidExtension(name: string) {
+  return /\.(?:mmd|mermaid)$/i.test(name) ? name : `${name}.mmd`;
+}
+
+function parseGraphSafely(source: string): FlowGraph {
+  try {
+    return parseFlowchart(source);
+  } catch {
+    return { nodes: [], edges: [] };
+  }
+}
 
 function StartupLoading() {
   return (
@@ -617,24 +1068,22 @@ function StartupLoading() {
 }
 
 type DashboardProps = {
-  onStartNewWorkspace: () => void;
-  onUseExistingWorkspace: (launch: WorkspaceLaunch) => void;
+  onUseWorkspace: (launch: WorkspaceLaunch) => void;
 };
 
 function Dashboard({
-  onStartNewWorkspace,
-  onUseExistingWorkspace,
+  onUseWorkspace,
 }: DashboardProps) {
   const [isOpening, setIsOpening] = useState(false);
   const [error, setError] = useState("");
 
-  const openExistingWorkspace = async () => {
+  const selectWorkspaceFolder = async (mode: "new" | "open") => {
     if (isOpening) return;
 
     const desktop = getDesktopApi();
     if (!desktop) {
       setError(
-        "Abra esta aplicação pelo Electron para utilizar um workspace existente.",
+        "Abra esta aplicação pelo Electron para selecionar uma pasta de workspace.",
       );
       return;
     }
@@ -642,18 +1091,18 @@ function Dashboard({
     setError("");
     setIsOpening(true);
     try {
-      const result = await desktop.openWorkspace();
+      const result = await desktop.selectWorkspaceFolder(mode);
       if (result.canceled) return;
 
-      onUseExistingWorkspace({
-        workspace: parseWorkspaceJson(result.content),
-        filePath: result.filePath,
+      onUseWorkspace({
+        workspace: result.workspace,
+        folderPath: result.folderPath,
       });
     } catch (caughtError) {
       setError(
         caughtError instanceof Error
           ? caughtError.message
-          : "Não foi possível abrir o workspace selecionado.",
+          : "Não foi possível selecionar a pasta do workspace.",
       );
     } finally {
       setIsOpening(false);
@@ -673,8 +1122,8 @@ function Dashboard({
             <span className="dashboard__eyebrow">DECISION TREE / DASHBOARD</span>
             <h1 id="dashboard-title">Como você quer começar?</h1>
             <p>
-              Crie um novo workspace ou continue trabalhando em um arquivo que
-              já existe.
+              Selecione uma pasta para ser a área de trabalho e organize seus
+              fluxos dentro dela.
             </p>
           </div>
         </header>
@@ -683,15 +1132,15 @@ function Dashboard({
           <button
             className="dashboard-card dashboard-card--primary"
             type="button"
-            onClick={onStartNewWorkspace}
+            onClick={() => void selectWorkspaceFolder("new")}
             disabled={isOpening}
           >
             <span className="dashboard-card__icon" aria-hidden="true">
-              <FilePlus2 size={23} />
+              <FolderPlus size={23} />
             </span>
             <span className="dashboard-card__body">
-              <strong>Novo workspace</strong>
-              <span>Comece um fluxo do zero e modele suas decisões.</span>
+              <strong>Selecionar pasta</strong>
+              <span>Escolha a pasta central do novo workspace.</span>
             </span>
             <ArrowRight className="dashboard-card__arrow" size={19} />
           </button>
@@ -699,7 +1148,7 @@ function Dashboard({
           <button
             className="dashboard-card"
             type="button"
-            onClick={() => void openExistingWorkspace()}
+            onClick={() => void selectWorkspaceFolder("open")}
             disabled={isOpening}
             aria-busy={isOpening}
           >
@@ -711,8 +1160,8 @@ function Dashboard({
               )}
             </span>
             <span className="dashboard-card__body">
-              <strong>Utilizar workspace existente</strong>
-              <span>Abra um arquivo JSON salvo e continue seu trabalho.</span>
+              <strong>Abrir workspace existente</strong>
+              <span>Selecione uma pasta já organizada com seus fluxos.</span>
             </span>
             <ArrowRight className="dashboard-card__arrow" size={19} />
           </button>
@@ -726,7 +1175,7 @@ function Dashboard({
         )}
 
         <p className="dashboard__hint">
-          Seus workspaces são arquivos locais e permanecem sob seu controle.
+          A pasta selecionada permanece no seu computador e sob seu controle.
         </p>
       </div>
     </main>
@@ -902,8 +1351,11 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
   const [workspace, setWorkspace] = useState<WorkspaceState>(
     () => launch.workspace,
   );
-  const [workspaceFilePath, setWorkspaceFilePath] = useState<string | null>(
-    () => launch.filePath,
+  const [workspaceFolderPath, setWorkspaceFolderPath] = useState<string>(
+    () => launch.folderPath,
+  );
+  const [deletedWorkspacePaths, setDeletedWorkspacePaths] = useState<string[]>(
+    [],
   );
   const [isDirty, setIsDirty] = useState(false);
   const [workspaceMessage, setWorkspaceMessage] = useState("");
@@ -936,29 +1388,18 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
   const [isToolbarVisible, setIsToolbarVisible] = useState(true);
   const isWorkspaceBusy = workspaceOperation !== null;
 
-  const activeProject = useMemo(
-    () =>
-      workspace.projects.find(
-        (project) => project.id === workspace.activeProjectId,
-      ) ?? null,
+  const workspaceFiles = useMemo(
+    () => flattenWorkspaceFiles(workspace),
     [workspace],
   );
-  const activeGraph = useMemo(
-    () => parseFlowchart(activeProject?.mermaidSource ?? ""),
-    [activeProject],
-  );
-  const projectCounts = useMemo(
+  const activeProject = useMemo(
     () =>
-      new Map(
-        workspace.projects.map((project) => {
-          const graph = parseFlowchart(project.mermaidSource);
-          return [
-            project.id,
-            { nodes: graph.nodes.length, edges: graph.edges.length },
-          ] as const;
-        }),
-      ),
-    [workspace.projects],
+      workspaceFiles.find((file) => file.id === workspace.activeFileId) ?? null,
+    [workspace.activeFileId, workspaceFiles],
+  );
+  const activeGraph = useMemo(
+    () => parseGraphSafely(activeProject?.mermaidSource ?? ""),
+    [activeProject],
   );
 
   const showWorkspaceMessage = useCallback(
@@ -973,6 +1414,12 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
     setWorkspaceMessage("");
     setWorkspaceMessageTone("info");
     setRetryOperation(null);
+  }, []);
+
+  const markWorkspacePathDeleted = useCallback((relativePath: string) => {
+    setDeletedWorkspacePaths((currentPaths) =>
+      addDeletedWorkspacePath(currentPaths, relativePath),
+    );
   }, []);
 
   const resetGraphControls = useCallback(() => {
@@ -1061,26 +1508,83 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
     ],
   );
 
-  const selectProject = useCallback(
-    (projectId: string) => {
-      const project = workspace.projects.find((item) => item.id === projectId);
-      if (!project) return;
-      if (!commitWorkspace({ ...workspace, activeProjectId: projectId }))
+  const selectFile = useCallback(
+    (fileId: string) => {
+      const file = workspaceFiles.find((item) => item.id === fileId);
+      if (!file) return;
+      if (!commitWorkspace({ ...workspace, activeFileId: fileId }))
         return;
-      setDirection(parseFlowchart(project.mermaidSource).direction ?? "TB");
+      setDirection(parseGraphSafely(file.mermaidSource).direction ?? "TB");
       resetGraphControls();
     },
-    [commitWorkspace, resetGraphControls, workspace],
+    [commitWorkspace, resetGraphControls, workspace, workspaceFiles],
   );
 
-  const createProject = useCallback(
-    (name: string) => {
-      const projectId = `project-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const project = createFlowProject(projectId, name);
+  const createFolder = useCallback(
+    (parentFolderId: string | null, name: string) => {
+      if (workspaceHasChild(workspace, parentFolderId, name)) {
+        showWorkspaceMessage(
+          `Já existe um item chamado "${name}" nessa pasta.`,
+          "error",
+        );
+        return null;
+      }
+      const folderId = `folder-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const parentFolder = parentFolderId
+        ? findWorkspaceFolder(workspace.folders, parentFolderId)
+        : null;
+      if (parentFolderId && !parentFolder) return null;
+      const relativePath = parentFolder
+        ? `${parentFolder.relativePath}/${name.trim()}`
+        : name.trim();
+      const folder = createWorkspaceFolder(folderId, name, relativePath);
       const next = {
         ...workspace,
-        projects: [...workspace.projects, project],
-        activeProjectId: projectId,
+        folders: parentFolderId
+          ? updateWorkspaceFolderTree(workspace.folders, parentFolderId, (parent) => ({
+              ...parent,
+              folders: [...parent.folders, folder],
+            }))
+          : [...workspace.folders, folder],
+      };
+      if (!commitWorkspace(next)) return null;
+      showWorkspaceMessage(`Pasta criada: ${relativePath}.`, "success");
+      return folderId;
+    },
+    [commitWorkspace, showWorkspaceMessage, workspace],
+  );
+
+  const createFile = useCallback(
+    (parentFolderId: string | null, name: string) => {
+      const fileName = fileNameWithMermaidExtension(name.trim());
+      if (workspaceHasChild(workspace, parentFolderId, fileName)) {
+        showWorkspaceMessage(
+          `Já existe um item chamado "${fileName}" nessa pasta.`,
+          "error",
+        );
+        return false;
+      }
+      const fileId = `file-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const parentFolder = parentFolderId
+        ? findWorkspaceFolder(workspace.folders, parentFolderId)
+        : null;
+      if (parentFolderId && !parentFolder) return false;
+      const relativePath = parentFolder
+        ? `${parentFolder.relativePath}/${fileName}`
+        : fileName;
+      const file = createWorkspaceFile(fileId, fileName, relativePath);
+      const next = {
+        ...workspace,
+        files: parentFolderId
+          ? workspace.files
+          : [...workspace.files, file],
+        folders: parentFolderId
+          ? updateWorkspaceFolderTree(workspace.folders, parentFolderId, (parent) => ({
+              ...parent,
+              files: [...parent.files, file],
+            }))
+          : workspace.folders,
+        activeFileId: fileId,
       };
       if (!commitWorkspace(next)) return false;
       setDirection("TB");
@@ -1088,12 +1592,119 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       setIsEditorOpen(true);
       return true;
     },
-    [commitWorkspace, resetGraphControls, workspace],
+    [
+      commitWorkspace,
+      resetGraphControls,
+      showWorkspaceMessage,
+      workspace,
+    ],
+  );
+
+  const deleteFolder = useCallback(
+    (folderId: string) => {
+      const result = removeWorkspaceFolderTree(workspace.folders, folderId);
+      if (!result.removedFolder) return false;
+
+      const removedFiles = flattenWorkspaceFiles({
+        version: 3,
+        files: [],
+        folders: [result.removedFolder],
+        activeFileId: null,
+      });
+      const activeWasDeleted = removedFiles.some(
+        (file) => file.id === workspace.activeFileId,
+      );
+      const nextFolders = result.folders;
+      const nextFiles = flattenWorkspaceFiles({
+        ...workspace,
+        folders: nextFolders,
+      });
+      const next = {
+        ...workspace,
+        folders: nextFolders,
+        activeFileId: activeWasDeleted
+          ? nextFiles[0]?.id ?? null
+          : workspace.activeFileId,
+      };
+      if (!commitWorkspace(next)) return false;
+
+      markWorkspacePathDeleted(result.removedFolder.relativePath);
+      if (activeWasDeleted) {
+        setIsEditorOpen(false);
+        setDirection(
+          parseGraphSafely(nextFiles[0]?.mermaidSource ?? "").direction ??
+            "TB",
+        );
+        resetGraphControls();
+      }
+      showWorkspaceMessage(
+        `Pasta removida: ${result.removedFolder.relativePath}. Salve o workspace para aplicar a exclusão no disco.`,
+        "success",
+      );
+      return true;
+    },
+    [
+      commitWorkspace,
+      markWorkspacePathDeleted,
+      resetGraphControls,
+      showWorkspaceMessage,
+      workspace,
+    ],
+  );
+
+  const deleteFile = useCallback(
+    (fileId: string) => {
+      const rootFile = workspace.files.find((file) => file.id === fileId) ?? null;
+      const nestedResult = removeWorkspaceFileTree(workspace.folders, fileId);
+      const removedFile = rootFile ?? nestedResult.removedFile;
+      if (!removedFile) return false;
+
+      const nextFiles = rootFile
+        ? workspace.files.filter((file) => file.id !== fileId)
+        : workspace.files;
+      const nextWorkspaceFiles = flattenWorkspaceFiles({
+        ...workspace,
+        files: nextFiles,
+        folders: nestedResult.folders,
+      });
+      const next = {
+        ...workspace,
+        files: nextFiles,
+        folders: nestedResult.folders,
+        activeFileId:
+          workspace.activeFileId === fileId
+            ? nextWorkspaceFiles[0]?.id ?? null
+            : workspace.activeFileId,
+      };
+      if (!commitWorkspace(next)) return false;
+
+      markWorkspacePathDeleted(removedFile.relativePath);
+      if (workspace.activeFileId === fileId) {
+        setIsEditorOpen(false);
+        setDirection(
+          parseGraphSafely(nextWorkspaceFiles[0]?.mermaidSource ?? "").direction ??
+            "TB",
+        );
+        resetGraphControls();
+      }
+      showWorkspaceMessage(
+        `Arquivo removido: ${removedFile.relativePath}. Salve o workspace para aplicar a exclusão no disco.`,
+        "success",
+      );
+      return true;
+    },
+    [
+      commitWorkspace,
+      markWorkspacePathDeleted,
+      resetGraphControls,
+      showWorkspaceMessage,
+      workspace,
+    ],
   );
 
   const saveMermaidSource = useCallback(
     (source: string) => {
-      if (!activeProject) return "Nenhum projeto ativo foi encontrado.";
+      if (!activeProject) return "Nenhum arquivo ativo foi encontrado.";
       if (!source.trim()) return "Informe um Mermaid antes de salvar.";
       let parsedGraph: FlowGraph;
       try {
@@ -1106,10 +1717,15 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
 
       const next = {
         ...workspace,
-        projects: workspace.projects.map((project) =>
-          project.id === activeProject.id
-            ? { ...project, mermaidSource: source }
-            : project,
+        files: workspace.files.map((file) =>
+          file.id === activeProject.id
+            ? { ...file, mermaidSource: source, editable: true }
+            : file,
+        ),
+        folders: updateWorkspaceFileTree(
+          workspace.folders,
+          activeProject.id,
+          (file) => ({ ...file, mermaidSource: source, editable: true }),
         ),
       };
       if (!commitWorkspace(next))
@@ -1122,36 +1738,8 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
     [activeProject, commitWorkspace, resetGraphControls, workspace],
   );
 
-  const applyNewWorkspace = useCallback(() => {
-    workspaceRevisionRef.current += 1;
-    setWorkspace(emptyWorkspace());
-    setWorkspaceFilePath(null);
-    setIsDirty(false);
-    setRetryOperation(null);
-    setCloseDialogError("");
-    setDirection("TB");
-    showWorkspaceMessage("Novo workspace criado.", "success");
-    setIsEditorOpen(false);
-    resetGraphControls();
-  }, [resetGraphControls, showWorkspaceMessage]);
-
-  const createNewWorkspace = useCallback(() => {
-    if (workspaceOperation) {
-      showWorkspaceMessage(
-        "Aguarde a operação de arquivo terminar antes de criar um workspace.",
-        "info",
-      );
-      return;
-    }
-    if (isDirty) {
-      setPendingWorkspaceAction("new");
-      return;
-    }
-    applyNewWorkspace();
-  }, [applyNewWorkspace, isDirty, showWorkspaceMessage, workspaceOperation]);
-
-  const openWorkspaceFromFile = useCallback(
-    async (skipDirtyGuard = false) => {
+  const openWorkspaceFolder = useCallback(
+    async (mode: "new" | "open", skipDirtyGuard = false) => {
       if (workspaceOperation) {
         showWorkspaceMessage(
           "Aguarde a operação de arquivo terminar antes de abrir outro workspace.",
@@ -1168,7 +1756,7 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
         return false;
       }
       if (!skipDirtyGuard && isDirty) {
-        setPendingWorkspaceAction("open");
+        setPendingWorkspaceAction(mode === "new" ? "new" : "open");
         return false;
       }
 
@@ -1177,27 +1765,28 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       setWorkspaceMessageTone("info");
       setWorkspaceOperation("opening");
       try {
-        const result = await desktop.openWorkspace();
+        const result = await desktop.selectWorkspaceFolder(mode);
         if (result.canceled) {
           showWorkspaceMessage("Abertura cancelada.", "info");
           return false;
         }
 
-        const next = parseWorkspaceJson(result.content);
+        const next = result.workspace;
         workspaceRevisionRef.current += 1;
         setWorkspace(next);
-        setWorkspaceFilePath(result.filePath);
+        setWorkspaceFolderPath(result.folderPath);
+        setDeletedWorkspacePaths([]);
         setIsDirty(false);
-        const nextActiveProject = next.projects.find(
-          (project) => project.id === next.activeProjectId,
+        const nextActiveFile = flattenWorkspaceFiles(next).find(
+          (file) => file.id === next.activeFileId,
         );
         setDirection(
-          parseFlowchart(nextActiveProject?.mermaidSource ?? "").direction ??
+          parseGraphSafely(nextActiveFile?.mermaidSource ?? "").direction ??
             "TB",
         );
         setIsEditorOpen(false);
         showWorkspaceMessage(
-          `Workspace aberto: ${fileNameFromPath(result.filePath)}.`,
+          `Workspace selecionado: ${fileNameFromPath(result.folderPath)}.`,
           "success",
         );
         resetGraphControls();
@@ -1223,19 +1812,27 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
     ],
   );
 
+  const createNewWorkspace = useCallback(() => {
+    void openWorkspaceFolder("new");
+  }, [openWorkspaceFolder]);
+
+  const openWorkspaceFromFolder = useCallback(() => {
+    void openWorkspaceFolder("open");
+  }, [openWorkspaceFolder]);
+
   const confirmDiscardChanges = useCallback(() => {
     const action = pendingWorkspaceAction;
     setPendingWorkspaceAction(null);
-    if (action === "new") applyNewWorkspace();
-    if (action === "open") void openWorkspaceFromFile(true);
-  }, [applyNewWorkspace, openWorkspaceFromFile, pendingWorkspaceAction]);
+    if (action === "new") void openWorkspaceFolder("new", true);
+    if (action === "open") void openWorkspaceFolder("open", true);
+  }, [openWorkspaceFolder, pendingWorkspaceAction]);
 
   const cancelDiscardChanges = useCallback(() => {
     setPendingWorkspaceAction(null);
     showWorkspaceMessage("Operação cancelada; suas alterações foram preservadas.");
   }, [showWorkspaceMessage]);
 
-  const saveWorkspaceToFile = useCallback(async (forClose = false) => {
+  const saveWorkspaceToFolder = useCallback(async (forClose = false) => {
     if (workspaceOperation) {
       const message =
         "Aguarde a operação de arquivo terminar antes de salvar.";
@@ -1252,30 +1849,24 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       return false;
     }
 
-    let content: string;
-    try {
-      content = serializeWorkspaceJson(workspace);
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "O workspace atual é inválido e não pode ser salvo.";
-      if (forClose) setCloseDialogError(message);
-      else showWorkspaceMessage(message, "error");
-      return false;
-    }
-
     const revisionAtStart = workspaceRevisionRef.current;
+    const deletedPathsAtStart = [...deletedWorkspacePaths];
     setRetryOperation(null);
     setWorkspaceMessage("");
     setWorkspaceMessageTone("info");
     if (forClose) setCloseDialogError("");
     setWorkspaceOperation(forClose ? "saving-before-close" : "saving");
     try {
-      const result = await desktop.saveWorkspace({
-        filePath: workspaceFilePath,
-        content,
-        defaultName: (activeProject?.name ?? "workspace") + ".json",
+      const result = await desktop.saveWorkspaceFolder({
+        folderPath: workspaceFolderPath,
+        directories: collectWorkspaceDirectories(workspace.folders),
+        deletions: deletedPathsAtStart,
+        files: flattenWorkspaceFiles(workspace)
+          .filter((file) => file.editable !== false)
+          .map((file) => ({
+            relativePath: file.relativePath,
+            content: file.mermaidSource,
+          })),
       });
       if (result.canceled) {
         if (forClose) {
@@ -1288,7 +1879,10 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
         return false;
       }
 
-      setWorkspaceFilePath(result.filePath);
+      setWorkspaceFolderPath(result.folderPath);
+      setDeletedWorkspacePaths((currentPaths) =>
+        currentPaths.filter((path) => !deletedPathsAtStart.includes(path)),
+      );
       const changedDuringSave =
         workspaceRevisionRef.current !== revisionAtStart;
       setIsDirty(changedDuringSave);
@@ -1302,7 +1896,7 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       showWorkspaceMessage(
         changedDuringSave
           ? "O arquivo foi salvo, mas existem novas alterações pendentes."
-          : "Workspace salvo: " + fileNameFromPath(result.filePath) + ".",
+          : "Workspace salvo: " + fileNameFromPath(result.folderPath) + ".",
         "success",
       );
       if (forClose) {
@@ -1342,10 +1936,10 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       setWorkspaceOperation(null);
     }
   }, [
-    activeProject,
     showWorkspaceMessage,
+    deletedWorkspacePaths,
     workspace,
-    workspaceFilePath,
+    workspaceFolderPath,
     workspaceOperation,
   ]);
 
@@ -1368,7 +1962,7 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
 
     if (!activeProject) {
       showWorkspaceMessage(
-        "Crie ou selecione um projeto antes de exportar.",
+        "Crie uma pasta e selecione um arquivo antes de exportar.",
         "error",
       );
       return false;
@@ -1426,14 +2020,14 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
     const operation = retryOperation;
     if (!operation || workspaceOperation) return;
     setRetryOperation(null);
-    if (operation === "open") void openWorkspaceFromFile();
-    if (operation === "save") void saveWorkspaceToFile();
+    if (operation === "open") void openWorkspaceFromFolder();
+    if (operation === "save") void saveWorkspaceToFolder();
     if (operation === "export") void exportActiveMermaid();
   }, [
     exportActiveMermaid,
-    openWorkspaceFromFile,
+    openWorkspaceFromFolder,
     retryOperation,
-    saveWorkspaceToFile,
+    saveWorkspaceToFolder,
     workspaceOperation,
   ]);
 
@@ -1476,12 +2070,12 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
   }, [confirmNativeClose]);
 
   const saveAndClose = useCallback(() => {
-    void saveWorkspaceToFile(true);
-  }, [saveWorkspaceToFile]);
+    void saveWorkspaceToFolder(true);
+  }, [saveWorkspaceToFolder]);
 
   const retryCloseSave = useCallback(() => {
-    void saveWorkspaceToFile(true);
-  }, [saveWorkspaceToFile]);
+    void saveWorkspaceToFolder(true);
+  }, [saveWorkspaceToFolder]);
 
   useEffect(() => {
     const desktop = window.desktop;
@@ -1493,10 +2087,10 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
   }, []);
 
   useEffect(() => {
-    const fileName = fileNameFromPath(workspaceFilePath);
+    const fileName = fileNameFromPath(workspaceFolderPath);
     document.title =
       (isDirty ? "● " : "") + fileName + " — Decision Tree";
-  }, [isDirty, workspaceFilePath]);
+  }, [isDirty, workspaceFolderPath]);
 
   useEffect(() => {
     const handleKeyboardShortcut = (event: KeyboardEvent) => {
@@ -1507,13 +2101,13 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       event.preventDefault();
 
       if (key === 'n') createNewWorkspace();
-      if (key === 'o') void openWorkspaceFromFile();
-      if (key === 's') void saveWorkspaceToFile();
+      if (key === 'o') void openWorkspaceFromFolder();
+      if (key === 's') void saveWorkspaceToFolder();
     };
 
     window.addEventListener('keydown', handleKeyboardShortcut);
     return () => window.removeEventListener('keydown', handleKeyboardShortcut);
-  }, [createNewWorkspace, openWorkspaceFromFile, saveWorkspaceToFile]);
+  }, [createNewWorkspace, openWorkspaceFromFolder, saveWorkspaceToFolder]);
 
   const visibleGraph = useMemo(
     () => getVisibleGraph(activeGraph, selectedRoute, showTelemetry),
@@ -1694,11 +2288,11 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       <header className="topbar">
         <div>
           <div className="topbar__eyebrow">SYSTEM FLOW / REACT FLOW</div>
-          <h1>{activeProject?.name ?? "Meus projetos de fluxo"}</h1>
+          <h1>{activeProject?.name ?? "Workspace vazio"}</h1>
           <p>
             {activeProject
-              ? "Visualização independente criada a partir do Mermaid deste projeto."
-              : "Crie um projeto para começar a modelar seu fluxo."}
+              ? "Visualização independente criada a partir do Mermaid deste arquivo."
+              : "Crie uma pasta e um arquivo para começar a modelar seu fluxo."}
           </p>
         </div>
         <div className="topbar__actions">
@@ -1708,25 +2302,25 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
               type="button"
               onClick={createNewWorkspace}
               disabled={isWorkspaceBusy || isCloseDialogOpen}
-              title="Novo workspace (Ctrl/Cmd+N)"
+              title="Selecionar novo workspace (Ctrl/Cmd+N)"
             >
-              <FilePlus2 size={15} /> Novo
+              <FolderPlus size={15} /> Novo
             </button>
             <button
               className="toolbar-button"
               type="button"
-              onClick={() => void openWorkspaceFromFile()}
+              onClick={openWorkspaceFromFolder}
               disabled={isWorkspaceBusy || isCloseDialogOpen}
-              title="Abrir workspace (Ctrl/Cmd+O)"
+              title="Abrir pasta de workspace (Ctrl/Cmd+O)"
             >
               <FolderOpen size={15} /> Abrir
             </button>
             <button
               className="toolbar-button"
               type="button"
-              onClick={() => void saveWorkspaceToFile()}
+              onClick={() => void saveWorkspaceToFolder()}
               disabled={isWorkspaceBusy || isCloseDialogOpen}
-              title="Salvar workspace (Ctrl/Cmd+S)"
+              title="Salvar arquivos do workspace (Ctrl/Cmd+S)"
             >
               <Save size={15} /> Salvar
             </button>
@@ -1741,7 +2335,7 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
             </button>
           </div>
           <div className="workspace-file-status" aria-live="polite">
-            <span>{fileNameFromPath(workspaceFilePath)}</span>
+            <span>{fileNameFromPath(workspaceFolderPath)}</span>
             <strong className={isDirty ? "is-dirty" : ""}>
               {isDirty ? "Alterações não salvas" : "Salvo"}
             </strong>
@@ -1859,12 +2453,17 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
       >
         {isProjectsVisible && (
           <ProjectSidebar
-            projects={workspace.projects}
-            activeProjectId={workspace.activeProjectId}
-            counts={projectCounts}
+            key={workspaceFolderPath}
+            workspaceName={fileNameFromPath(workspaceFolderPath)}
+            files={workspace.files}
+            folders={workspace.folders}
+            activeFileId={workspace.activeFileId}
             isCollapsed={isProjectsCollapsed}
-            onSelectProject={selectProject}
-            onCreateProject={createProject}
+            onSelectFile={selectFile}
+            onCreateFolder={createFolder}
+            onCreateFile={createFile}
+            onDeleteFolder={deleteFolder}
+            onDeleteFile={deleteFile}
             onToggleCollapsed={() => setIsProjectsCollapsed((value) => !value)}
           />
         )}
@@ -1886,17 +2485,17 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
                 aria-pressed={isProjectsVisible}
                 aria-label={
                   isProjectsVisible
-                    ? "Ocultar menu Projetos"
-                    : "Mostrar menu Projetos"
+                    ? "Ocultar Explorer"
+                    : "Mostrar Explorer"
                 }
                 title={
                   isProjectsVisible
-                    ? "Ocultar menu Projetos"
-                    : "Mostrar menu Projetos"
+                    ? "Ocultar Explorer"
+                    : "Mostrar Explorer"
                 }
               >
                 <PanelLeft size={15} />
-                <span>Projetos</span>
+                <span>Explorer</span>
                 {isProjectsVisible ? <Eye size={13} /> : <EyeOff size={13} />}
               </button>
               <button
@@ -2179,10 +2778,10 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
               <div className="empty-state__icon">
                 <Folder size={28} />
               </div>
-              <h2>Nenhum projeto criado</h2>
+              <h2>Nenhum arquivo criado</h2>
               <p>
-                Use o botão <strong>+</strong> no menu Projetos para criar seu
-                primeiro gráfico.
+                Crie uma pasta no Explorer e adicione seu primeiro arquivo de
+                fluxo.
               </p>
             </div>
           )}
@@ -2191,7 +2790,7 @@ function FlowCanvas({ launch, theme }: FlowCanvasProps) {
               <div className="empty-state__icon">
                 <GitBranch size={28} />
               </div>
-              <h2>Este projeto ainda está vazio</h2>
+              <h2>Este arquivo ainda está vazio</h2>
               <p>
                 Informe um flowchart Mermaid para criar uma visualização
                 exclusiva.
@@ -2360,15 +2959,7 @@ export default function App() {
     });
   }, [screen]);
 
-  const startNewWorkspace = useCallback(() => {
-    setWorkspaceLaunch({
-      workspace: initializeWorkspace(),
-      filePath: null,
-    });
-    setScreen("workspace");
-  }, []);
-
-  const useExistingWorkspace = useCallback((launch: WorkspaceLaunch) => {
+  const useWorkspace = useCallback((launch: WorkspaceLaunch) => {
     setWorkspaceLaunch(launch);
     setScreen("workspace");
   }, []);
@@ -2379,8 +2970,7 @@ export default function App() {
         <StartupLoading />
       ) : screen === "dashboard" || !workspaceLaunch ? (
         <Dashboard
-          onStartNewWorkspace={startNewWorkspace}
-          onUseExistingWorkspace={useExistingWorkspace}
+          onUseWorkspace={useWorkspace}
         />
       ) : (
         <ReactFlowProvider>

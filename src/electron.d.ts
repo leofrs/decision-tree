@@ -1,3 +1,5 @@
+import type { WorkspaceState } from "./data/projects";
+
 export type DesktopOpenWorkspaceResult =
   | { canceled: true }
   | { canceled: false; filePath: string; content: string };
@@ -22,6 +24,23 @@ export type DesktopSaveWorkspaceResult =
   | { canceled: true }
   | { canceled: false; filePath: string };
 
+export type DesktopWorkspaceFolderMode = "new" | "open";
+
+export type DesktopSelectWorkspaceFolderResult =
+  | { canceled: true }
+  | { canceled: false; folderPath: string; workspace: WorkspaceState };
+
+export type DesktopSaveWorkspaceFolderRequest = {
+  folderPath: string;
+  directories: string[];
+  deletions: string[];
+  files: Array<{ relativePath: string; content: string }>;
+};
+
+export type DesktopSaveWorkspaceFolderResult =
+  | { canceled: true }
+  | { canceled: false; folderPath: string };
+
 export type DesktopExportMermaidRequest = {
   content: string;
   defaultName: string;
@@ -40,6 +59,12 @@ export type DesktopApi = {
   saveWorkspace: (
     request: DesktopSaveWorkspaceRequest,
   ) => Promise<DesktopSaveWorkspaceResult>;
+  selectWorkspaceFolder: (
+    mode?: DesktopWorkspaceFolderMode,
+  ) => Promise<DesktopSelectWorkspaceFolderResult>;
+  saveWorkspaceFolder: (
+    request: DesktopSaveWorkspaceFolderRequest,
+  ) => Promise<DesktopSaveWorkspaceFolderResult>;
   exportMermaid: (
     request: DesktopExportMermaidRequest,
   ) => Promise<DesktopExportMermaidResult>;

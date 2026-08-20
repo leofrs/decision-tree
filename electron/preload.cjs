@@ -3,6 +3,8 @@ const { contextBridge, ipcRenderer } = require("electron");
 const IPC_CHANNELS = Object.freeze({
   open: "workspace:open",
   save: "workspace:save",
+  selectFolder: "workspace:select-folder",
+  saveFolder: "workspace:save-folder",
   exportMermaid: "workspace:export-mermaid",
   closeRequested: "app:close-requested",
   confirmClose: "app:confirm-close",
@@ -11,6 +13,10 @@ const IPC_CHANNELS = Object.freeze({
 const desktopApi = Object.freeze({
   openWorkspace: () => ipcRenderer.invoke(IPC_CHANNELS.open),
   saveWorkspace: (request) => ipcRenderer.invoke(IPC_CHANNELS.save, request),
+  selectWorkspaceFolder: (mode) =>
+    ipcRenderer.invoke(IPC_CHANNELS.selectFolder, mode),
+  saveWorkspaceFolder: (request) =>
+    ipcRenderer.invoke(IPC_CHANNELS.saveFolder, request),
   exportMermaid: (request) =>
     ipcRenderer.invoke(IPC_CHANNELS.exportMermaid, request),
   onCloseRequested: (listener) => {

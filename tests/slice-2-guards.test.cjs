@@ -6,6 +6,7 @@ const {
   isAuthorizedPath,
   validateExportMermaidRequest,
   validateSaveWorkspaceRequest,
+  validateWorkspaceFolderRequest,
   validateWorkspaceContent,
 } = require("../electron/validation.cjs");
 const {
@@ -110,6 +111,79 @@ test("TC-02/TC-05: requests incompletos e caminho não autorizado são rejeitado
       new Set(["C:\\workspaces\\flow.json"]),
     ),
     false,
+  );
+});
+
+test("TC-06: workspace é uma pasta raiz com arquivos soltos e pastas aninhadas", () => {
+  const workspaceFolder = JSON.stringify({
+    version: 3,
+    files: [
+      {
+        id: "root-readme",
+        name: "README.md",
+        relativePath: "README.md",
+        mermaidSource: "texto livre",
+      },
+    ],
+    folders: [
+      {
+        id: "folder-flows",
+        name: "flows",
+        relativePath: "flows",
+        files: [
+          {
+            id: "flow-approval",
+            name: "approval.mmd",
+            relativePath: "flows/approval.mmd",
+            mermaidSource: "flowchart TD\n  A --> B",
+          },
+        ],
+        folders: [
+          {
+            id: "folder-admin",
+            name: "admin",
+            relativePath: "flows/admin",
+            files: [],
+            folders: [],
+          },
+        ],
+      },
+    ],
+    activeFileId: "flow-approval",
+  });
+
+  validateWorkspaceContent(workspaceFolder);
+  validateWorkspaceFolderRequest({
+    folderPath: "C:\\workspaces\\decision-tree",
+    directories: ["flows", "flows/admin"],
+    deletions: ["old-flows", "flows/obsolete.mmd"],
+    files: [
+      { relativePath: "README.md", content: "texto livre" },
+      {
+        relativePath: "flows/approval.mmd",
+        content: "flowchart TD\n  A --> B",
+      },
+    ],
+  });
+  assert.throws(
+    () =>
+      validateWorkspaceFolderRequest({
+        folderPath: "C:\\workspaces\\decision-tree",
+        directories: [],
+        deletions: ["..\\outside"],
+        files: [{ relativePath: "..\\outside.mmd", content: "x" }],
+      }),
+    (error) => error.code === DESKTOP_ERROR_CODES.INVALID_REQUEST,
+  );
+  assert.throws(
+    () =>
+      validateWorkspaceFolderRequest({
+        folderPath: "C:\\workspaces\\decision-tree",
+        directories: [],
+        deletions: ["flows/old.mmd", "flows/old.mmd"],
+        files: [],
+      }),
+    (error) => error.code === DESKTOP_ERROR_CODES.INVALID_REQUEST,
   );
 });
 
